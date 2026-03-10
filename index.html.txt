@@ -1,0 +1,351 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>图片深度取证分析器 (V2.6) - 高级部署版</title>
+    <!-- 第三方库引用 -->
+    <script src="https://cdn.jsdelivr.net/npm/exif-js"></script>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+        .drag-over { border-color: #3b82f6; background-color: #eff6ff; }
+        .forensic-canvas { cursor: crosshair; image-rendering: pixelated; }
+        .magnifier {
+            position: absolute;
+            border: 2px solid #3b82f6;
+            border-radius: 4px;
+            pointer-events: none;
+            display: none;
+            z-index: 50;
+            background-repeat: no-repeat;
+            box-shadow: 0 4px 12px rgba(0,0,0,0.3);
+            background-color: #000;
+        }
+        @keyframes alert-pulse {
+            0% { opacity: 0.6; }
+            50% { opacity: 1; }
+            100% { opacity: 0.6; }
+        }
+        .auto-detected-box {
+            animation: alert-pulse 1s infinite;
+        }
+        /* 隐藏滚动条但保留功能 */
+        .no-scrollbar::-webkit-scrollbar { display: none; }
+        .no-scrollbar { -ms-overflow-style: none; scrollbar-width: none; }
+    </style>
+</head>
+<body class="bg-gray-50 min-h-screen font-sans text-gray-900">
+
+    <div class="max-w-7xl mx-auto py-10 px-4">
+        <header class="text-center mb-8">
+            <h1 class="text-3xl font-bold text-gray-800 tracking-tight">图片深度取证分析器 (V2.6)</h1>
+            <p class="text-gray-600 mt-2">部署状态：<span class="text-green-600 font-bold">在线就绪</span> | 底层审计 | AI生成检测</p>
+        </header>
+
+        <div class="grid grid-cols-1 lg:grid-cols-12 gap-6">
+            <!-- 左侧：工作台 -->
+            <div class="lg:col-span-6 space-y-4">
+                <!-- 拖拽上传区域 -->
+                <div id="dropZone" class="border-4 border-dashed border-gray-300 rounded-2xl p-6 text-center transition-all cursor-pointer hover:border-blue-400 bg-white shadow-sm flex flex-col items-center">
+                    <div class="bg-blue-50 p-3 rounded-full mb-2 text-blue-500">
+                        <svg class="w-8 h-8" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M7 16a4 4 0 01-.88-7.903A5 5 0 1115.9 6L16 6a5 5 0 011 9.9M15 13l-3-3m0 0l-3 3m3-3v12"></path></svg>
+                    </div>
+                    <p class="text-gray-700 font-bold">上传、拖拽或粘贴图片</p>
+                    <p class="text-xs text-gray-400 mt-1">支持：AI 离群检测 & 关键词指纹审计</p>
+                    <input type="file" id="fileInput" class="hidden" accept="image/jpeg,image/png">
+                </div>
+
+                <!-- 实时预览区 -->
+                <div id="previewCard" class="hidden bg-white p-4 rounded-2xl shadow-sm border border-gray-100 sticky top-4">
+                    <div class="flex justify-between items-center mb-3">
+                        <h3 class="text-xs font-bold text-gray-400 uppercase tracking-widest">取证核心快照</h3>
+                        <div class="flex gap-2">
+                            <button id="resetAnalysis" class="text-[10px] bg-gray-100 text-gray-600 px-3 py-1 rounded hover:bg-gray-200 font-bold">重置</button>
+                            <button id="autoScanBtn" class="text-[10px] bg-red-600 text-white px-3 py-1 rounded hover:bg-red-700 font-bold animate-pulse">重新扫描</button>
+                        </div>
+                    </div>
+                    
+                    <div class="relative overflow-hidden bg-black rounded-lg" id="canvasWrapper">
+                        <canvas id="imgCanvas" class="forensic-canvas w-full h-auto"></canvas>
+                        <canvas id="detectionCanvas" class="absolute top-0 left-0 w-full h-auto pointer-events-none"></canvas>
+                        <div id="magnifier" class="magnifier" style="width:160px; height:160px;"></div>
+                    </div>
+
+                    <!-- 进度条 -->
+                    <div id="scanStatus" class="mt-4 p-3 bg-slate-900 rounded-lg hidden">
+                        <div class="flex justify-between items-center text-[10px] text-gray-400 mb-1">
+                            <span>正在同步审计像素与 AI 生成标识...</span>
+                        </div>
+                        <div class="w-full bg-gray-700 h-1 rounded-full overflow-hidden">
+                            <div class="bg-blue-500 h-full w-full" style="animation: progress 2s linear infinite;"></div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+
+            <!-- 右侧：报告区 -->
+            <div class="lg:col-span-6 space-y-4">
+                <div id="analysisPanel" class="hidden bg-white rounded-2xl shadow-lg border border-gray-100 overflow-hidden">
+                    <div class="px-6 py-4 bg-slate-800 text-white flex justify-between items-center">
+                        <h2 class="font-bold text-sm tracking-wide">AI 取证自动报告</h2>
+                        <div id="judgmentTag" class="px-3 py-1 rounded text-[10px] font-black uppercase">等待数据</div>
+                    </div>
+                    
+                    <div class="p-6">
+                        <!-- 异常项列举 -->
+                        <div id="fixedDetectionList" class="space-y-3 mb-6"></div>
+                        
+                        <!-- AI 总结结论 -->
+                        <div class="bg-slate-50 p-4 rounded-xl border border-slate-100 mb-6">
+                            <h4 class="text-xs font-bold text-slate-700 mb-2">深度审计结论</h4>
+                            <p id="autoSummary" class="text-xs text-slate-600 leading-relaxed">请载入文件...</p>
+                        </div>
+
+                        <!-- EXIF 数据详情 (保留用于资料更新处理) -->
+                        <div id="exifPanel" class="hidden">
+                            <h4 class="text-xs font-bold text-gray-400 mb-3 uppercase tracking-wider">元数据完整审计清单</h4>
+                            <div class="max-h-[350px] overflow-y-auto rounded-lg border border-gray-100 no-scrollbar">
+                                <table class="w-full text-left text-[11px]">
+                                    <tbody id="exifDataBody" class="divide-y divide-gray-100"></tbody>
+                                </table>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        /**
+         * 资料更新区：在此数组中添加你日后需要新增的检测关键词
+         * 任何出现在元数据或文件二进制流中的关键词都会被标记为异常
+         */
+        const BLACKLIST_KEYWORDS = [
+            "PHOTOSHOP", "ADOBE", "MEITU", "PICTUREID", "THUMBNAILIMAGE", 
+            "国际照明委员会 1931", "国际电工委员会", "GIMP", "CANVA", "PICSART",
+            "AI GENERATED", "AI生成", "STABLE DIFFUSION", "MIDJOURNEY", "DALL-E", 
+            "WONDER", "ARTBREEDER", "RETOUCH"
+        ];
+
+        // 变量初始化
+        const fileInput = document.getElementById('fileInput');
+        const dropZone = document.getElementById('dropZone');
+        const imgCanvas = document.getElementById('imgCanvas');
+        const detectionCanvas = document.getElementById('detectionCanvas');
+        const ctx = imgCanvas.getContext('2d', { willReadFrequently: true });
+        const detectCtx = detectionCanvas.getContext('2d');
+        const previewCard = document.getElementById('previewCard');
+        const analysisPanel = document.getElementById('analysisPanel');
+        const fixedDetectionList = document.getElementById('fixedDetectionList');
+        const judgmentTag = document.getElementById('judgmentTag');
+        const exifDataBody = document.getElementById('exifDataBody');
+        const resetBtn = document.getElementById('resetAnalysis');
+        const autoScanBtn = document.getElementById('autoScanBtn');
+        const autoSummary = document.getElementById('autoSummary');
+        const scanStatus = document.getElementById('scanStatus');
+        const magnifier = document.getElementById('magnifier');
+
+        let originalImg = null;
+
+        // 交互逻辑
+        dropZone.onclick = () => fileInput.click();
+        dropZone.ondrop = (e) => { e.preventDefault(); processFile(e.dataTransfer.files[0]); };
+        dropZone.ondragover = (e) => e.preventDefault();
+        fileInput.onchange = (e) => processFile(e.target.files[0]);
+        autoScanBtn.onclick = () => runAutoAnalysis();
+
+        // 剪贴板监听 (Ctrl+V)
+        window.addEventListener('paste', (e) => {
+            const items = e.clipboardData.items;
+            for (let i = 0; i < items.length; i++) {
+                if (items[i].type.indexOf("image") !== -1) {
+                    processFile(items[i].getAsFile());
+                    break;
+                }
+            }
+        });
+
+        // 重置页面逻辑
+        resetBtn.onclick = () => {
+            originalImg = null;
+            ctx.clearRect(0, 0, imgCanvas.width, imgCanvas.height);
+            detectCtx.clearRect(0, 0, detectionCanvas.width, detectionCanvas.height);
+            previewCard.classList.add('hidden');
+            analysisPanel.classList.add('hidden');
+            dropZone.classList.remove('hidden');
+            fileInput.value = '';
+        };
+
+        function processFile(file) {
+            if (!file) return;
+            const reader = new FileReader();
+            reader.onload = (e) => {
+                originalImg = new Image();
+                originalImg.onload = () => {
+                    initCanvas();
+                    analyzeMetadataAndFile(file); // 执行底层指纹审计
+                    setTimeout(runAutoAnalysis, 500); // 执行像素级离群扫描
+                };
+                originalImg.src = e.target.result;
+            };
+            reader.readAsDataURL(file);
+        }
+
+        function initCanvas() {
+            imgCanvas.width = originalImg.width;
+            imgCanvas.height = originalImg.height;
+            detectionCanvas.width = originalImg.width;
+            detectionCanvas.height = originalImg.height;
+            ctx.drawImage(originalImg, 0, 0);
+            dropZone.classList.add('hidden');
+            previewCard.classList.remove('hidden');
+            analysisPanel.classList.remove('hidden');
+            scanStatus.classList.remove('hidden');
+            setupMagnifier();
+        }
+
+        // --- 底层指纹审计 (EXIF + Binary) ---
+        function analyzeMetadataAndFile(file) {
+            fixedDetectionList.innerHTML = '';
+            let findings = [];
+
+            EXIF.getData(file, function() {
+                const exif = EXIF.getAllTags(this);
+                document.getElementById('exifPanel').classList.remove('hidden');
+                exifDataBody.innerHTML = '';
+                const exifStr = JSON.stringify(exif).toUpperCase();
+                
+                const reader = new FileReader();
+                reader.onload = function() {
+                    // 读取前1MB数据进行关键词检索
+                    const binaryText = new TextDecoder().decode(new Uint8Array(this.result.slice(0, 1000000))).toUpperCase();
+                    
+                    BLACKLIST_KEYWORDS.forEach(keyword => {
+                        const upperKey = keyword.toUpperCase();
+                        if (binaryText.includes(upperKey) || exifStr.includes(upperKey)) {
+                            const isAI = upperKey.includes("AI") || upperKey.includes("DIFFUSION");
+                            findings.push({ 
+                                title: isAI ? "AI 生成/合生指纹" : "第三方修改标记", 
+                                desc: `检出高危特征: [${keyword}]。这表明图片内容并非由原始相机直接导出。`, 
+                                level: 'danger' 
+                            });
+                        }
+                    });
+
+                    // 动态生成元数据清单
+                    Object.keys(exif).forEach(key => {
+                        exifDataBody.innerHTML += `<tr class="hover:bg-gray-50 border-b border-gray-50"><td class="px-2 py-1.5 text-blue-600 font-bold border-r w-1/3">${key}</td><td class="px-2 py-1.5 text-gray-500 break-all">${String(exif[key])}</td></tr>`;
+                    });
+
+                    findings.forEach(f => {
+                        const div = document.createElement('div');
+                        div.className = "p-3 bg-red-50 border-l-4 border-red-600 text-red-800 rounded shadow-sm text-xs font-bold mb-2 transition-all hover:scale-[1.01]";
+                        div.innerHTML = `<h5 class="flex items-center gap-1"><span class="text-lg">⚠</span> ${f.title}</h5><p class="mt-1 opacity-80 font-medium">${f.desc}</p>`;
+                        fixedDetectionList.appendChild(div);
+                    });
+
+                    if (findings.length > 0) {
+                        judgmentTag.innerText = "🔴 高危异常";
+                        judgmentTag.className = "px-3 py-1 rounded text-[10px] font-black text-white bg-red-600";
+                    } else {
+                        judgmentTag.innerText = "🟡 待像素扫描";
+                        judgmentTag.className = "px-3 py-1 rounded text-[10px] font-black text-white bg-yellow-500";
+                    }
+                };
+                reader.readAsArrayBuffer(file);
+            });
+        }
+
+        // --- AI 像素级离群扫描 (ELA 算法增强版) ---
+        function runAutoAnalysis() {
+            if (!originalImg) return;
+            detectCtx.clearRect(0, 0, detectionCanvas.width, detectionCanvas.height);
+            autoSummary.innerText = "全图像素点离群值测算中...";
+
+            const tempCanvas = document.createElement('canvas');
+            tempCanvas.width = imgCanvas.width;
+            tempCanvas.height = imgCanvas.height;
+            const tempCtx = tempCanvas.getContext('2d');
+            tempCtx.drawImage(originalImg, 0, 0);
+            
+            const resavedImg = new Image();
+            resavedImg.onload = () => {
+                tempCtx.drawImage(resavedImg, 0, 0);
+                const originalData = ctx.getImageData(0, 0, imgCanvas.width, imgCanvas.height);
+                const resavedData = tempCtx.getImageData(0, 0, imgCanvas.width, imgCanvas.height);
+                
+                const blockSize = 16;
+                const blockScores = [];
+                for (let y = 0; y < imgCanvas.height; y += blockSize) {
+                    for (let x = 0; x < imgCanvas.width; x += blockSize) {
+                        let diffSum = 0;
+                        let count = 0;
+                        for (let by = 0; by < blockSize && (y+by) < imgCanvas.height; by++) {
+                            for (let bx = 0; bx < blockSize && (x+bx) < imgCanvas.width; bx++) {
+                                const i = ((y + by) * imgCanvas.width + (x + bx)) * 4;
+                                diffSum += (Math.abs(originalData.data[i] - resavedData.data[i]) +
+                                           Math.abs(originalData.data[i+1] - resavedData.data[i+1]) +
+                                           Math.abs(originalData.data[i+2] - resavedData.data[i+2])) / 3;
+                                count++;
+                            }
+                        }
+                        blockScores.push({ x, y, score: diffSum / count });
+                    }
+                }
+
+                // 计算统计学异常阈值 (avg + 4.0 * stdDev)
+                const scores = blockScores.map(b => b.score);
+                const avg = scores.reduce((a, b) => a + b, 0) / scores.length;
+                const stdDev = Math.sqrt(scores.map(s => Math.pow(s - avg, 2)).reduce((a, b) => a + b, 0) / scores.length);
+                const autoThreshold = avg + (stdDev * 4.0);
+
+                let alertCount = 0;
+                detectCtx.strokeStyle = '#ff0000';
+                detectCtx.lineWidth = 2;
+                detectCtx.setLineDash([4, 2]);
+
+                blockScores.forEach(block => {
+                    // 仅标记显著异常且具有一定可见性的噪点块
+                    if (block.score > autoThreshold && block.score > 5) {
+                        detectCtx.strokeRect(block.x, block.y, blockSize, blockSize);
+                        alertCount++;
+                    }
+                });
+
+                if (alertCount > 0) {
+                    autoSummary.innerHTML = `分析完毕。检出 <span class="text-red-600 font-bold underline">${alertCount}</span> 处像素频率离群块。红色虚线框标记了压缩水平不一致的区域。若是 AI 生成图，这些框通常集中在主体边缘；若是人工涂改，则集中在文字或印章处。`;
+                    if (judgmentTag.innerText.includes("待像素")) {
+                        judgmentTag.innerText = "🔴 像素异常";
+                        judgmentTag.className = "px-3 py-1 rounded text-[10px] font-black text-white bg-red-600";
+                    }
+                } else {
+                    autoSummary.innerText = "像素分析完成。未发现明显的离群噪点块。若指纹审计也为正常，则该图真实性极高。";
+                    if (judgmentTag.innerText.includes("待像素")) {
+                        judgmentTag.innerText = "🟢 指纹及像素正常";
+                        judgmentTag.className = "px-3 py-1 rounded text-[10px] font-black text-white bg-green-600";
+                    }
+                }
+                scanStatus.classList.add('hidden');
+            };
+            resavedImg.src = tempCanvas.toDataURL('image/jpeg', 0.82);
+        }
+
+        // 放大镜功能
+        function setupMagnifier() {
+            imgCanvas.onmousemove = (e) => {
+                const rect = imgCanvas.getBoundingClientRect();
+                const x = e.clientX - rect.left;
+                const y = e.clientY - rect.top;
+                magnifier.style.display = "block";
+                magnifier.style.left = `${x + 20}px`;
+                magnifier.style.top = `${y + 20}px`;
+                magnifier.style.backgroundImage = `url(${imgCanvas.toDataURL()})`;
+                magnifier.style.backgroundSize = `${rect.width * 8}px ${rect.height * 8}px`;
+                magnifier.style.backgroundPosition = `-${x * 8 - 80}px -${y * 8 - 80}px`;
+            };
+            imgCanvas.onmouseleave = () => magnifier.style.display = "none";
+        }
+    </script>
+</body>
+</html>
